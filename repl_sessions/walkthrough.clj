@@ -2,7 +2,7 @@
   (:require
    [overtone.at-at :as at]))
 
-(def my-pool (at-at/mk-pool))
+(def my-pool (at/mk-pool))
 
 (at/at (+ 1000 (at/now)) #(println "hello from the past!") my-pool)
 (at/after 1000 #(println "hello from the past!") my-pool)

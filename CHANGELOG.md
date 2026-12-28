@@ -2,7 +2,13 @@
 
 ## Added
 
+- Add a test suite, run with `clojure -M:test`
+
 ## Fixed
+
+- A recurring job that stops because it threw an exception is no longer listed as scheduled
+- Stopped jobs are released immediately, rather than being retained until their original start time
+- Print times using the 24-hour clock, as documented. Afternoon times were ambiguous
 
 ## Changed
 

@@ -23,7 +23,7 @@
 (defn- format-date
   "Format date object as a string such as: 15:23:35s"
   [date]
-  (.format (java.text.SimpleDateFormat. "EEE hh':'mm':'ss's'") date))
+  (.format (java.text.SimpleDateFormat. "EEE HH':'mm':'ss's'") date))
 
 (defmethod pprint/simple-dispatch PoolInfo [obj]
   (println (str "#<PoolInfo: " (:thread-pool obj) " "
@@ -100,6 +100,20 @@
       (catch Throwable t
         (uncaught-exception-handler t @job-info-prom)))))
 
+(defn- wrap-fun-to-unschedule-on-throw
+  "The executor silently drops a recurring task once it throws. Update our own
+  bookkeeping to match, so that the job is no longer reported as scheduled."
+  [fun jobs-ref job-info-prom]
+  (fn [& args]
+    (try
+      (apply fun args)
+      (catch Throwable t
+        (let [job-info @job-info-prom]
+          (dosync
+           (commute jobs-ref dissoc (:id job-info)))
+          (reset! (:scheduled? job-info) false))
+        (throw t)))))
+
 (defn- schedule-job
   "Schedule the fun to execute periodically in pool-info's pool with the
   specified initial-delay and ms-period. Returns a RecurringJob record."
@@ -107,8 +121,11 @@
   (let [initial-delay (long initial-delay)
         ms-period     (long ms-period)
         ^ScheduledThreadPoolExecutor t-pool (:thread-pool pool-info)
+        jobs-ref      (:jobs-ref pool-info)
         job-info-prom (promise)
-        ^Callable fun (wrap-fun-with-exception-handler fun job-info-prom)
+        ^Callable fun (-> fun
+                          (wrap-fun-with-exception-handler job-info-prom)
+                          (wrap-fun-to-unschedule-on-throw jobs-ref job-info-prom))
         job           (if interspaced?
                         (.scheduleWithFixedDelay t-pool
                                                  fun
@@ -121,7 +138,6 @@
                                               ms-period
                                               TimeUnit/MILLISECONDS))
         start-time    (System/currentTimeMillis)
-        jobs-ref      (:jobs-ref pool-info)
         id-count-ref  (:id-count-ref pool-info)
         job-info      (dosync
                         (let [id       (commute id-count-ref inc)
@@ -211,10 +227,13 @@
         t-pool (ScheduledThreadPoolExecutor.
                 num-threads
                 (reify ThreadFactory
-                  (newThread [this runnable]
+                  (newThread [_ runnable]
                     (let [thread (.newThread thread-factory runnable)]
                       (.setName thread (str "at-at-" (.getName thread)))
                       thread))))]
+    ;; Without this a stopped job, and everything its fn closes over, is
+    ;; retained until its original start time.
+    (.setRemoveOnCancelPolicy t-pool true)
     t-pool))
 
 (defn- mk-pool-info
@@ -225,7 +244,7 @@
   "Returns MutablePool record storing a mutable reference (atom) to a
   PoolInfo record which contains a newly created pool of threads to
   schedule new events for. Pool size defaults to the cpu count + 2."
-  [& {:keys [cpu-count stop-delayed? stop-periodic?]
+  [& {:keys [cpu-count]
       :or {cpu-count (+ 2 (cpu-count))}}]
   (MutablePool. (atom (mk-pool-info (mk-sched-thread-pool cpu-count)))))
 
